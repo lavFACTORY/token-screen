@@ -1,0 +1,216 @@
+diff --git a/RESULT-contract.md b/RESULT-contract.md
+--- a/RESULT-contract.md
++++ b/RESULT-contract.md
+@@ -8,13 +8,14 @@
+ ```
+ 
+ Space separated `key=value` pairs, fixed order, no value contains a space.
+-`screen-all.sh` repeats the facts above and adds `net=<network>`, `test=<Success|Failure|Skipped>`,
+-`block=<N>`, `fee_addr=<addr>` and `status=<CLEAN|WARN|FAIL>` to the line it prints per row.
++`screen-all.sh` repeats the facts above, `symbol` included, and adds `net=<network>`,
++`test=<Success|Failure|Skipped>`, `block=<N>`, `fee_addr=<addr>` and `status=<CLEAN|WARN|FAIL>` to the
++line it prints per row.
+ 
+ | key | values | written by |
+ | --- | --- | --- |
+ | `token` | the address as given | check-token.sh, screen-all.sh |
+-| `symbol` | `symbol()`, non `[A-Za-z0-9._-]` replaced by `_`, cut to 16 chars, `-` when empty | check-token.sh |
++| `symbol` | `symbol()`, non `[A-Za-z0-9._-]` replaced by `_`, cut to 16 chars, `-` when empty | check-token.sh, screen-all.sh |
+ | `proxy` | `none`, `clone`, `erc1967`, `zeppelinos`, `beacon`, `custom`, joined with `+` when several apply (a clone behind an ERC-1967 proxy is `clone+erc1967`), `unknown` when the run stopped early | check-token.sh |
+ | `admin` | `none`, `owner`, `roles`, `owner+roles`, `unknown` | check-token.sh |
+ | `diamond` | `1` when EIP-2535 facet selectors are in the dispatcher | check-token.sh |
+@@ -63,9 +64,9 @@
+ wrote which field.
+ 
+ `networks.sh` holds the only readers: `result_fields` turns the stream into one tab separated row in
+-a fixed order (`proxy admin diamond hooks burn fee_bps err`), and `status_of` turns that row into the
+-verdict. A key that never appeared is `-`, and a missing `RESULT` line is turned into `err=noscreen`
+-before the verdict, so a screener that died cannot be reported as a clean token.
++a fixed order (`symbol proxy admin diamond hooks pausable burn fee_bps err`), and `status_of` turns
++that row into the verdict. A key that never appeared is `-`, and a missing `RESULT` line is turned
++into `err=noscreen` before the verdict, so a screener that died cannot be reported as a clean token.
+ 
+ ## The verdict
+ 
+@@ -161,6 +162,12 @@
+ Defaults therefore live in `networks.sh`, where bash owns the `${VAR:-default}` form, and the alias
+ check above is what keeps the two files in step.
+ 
++The `foundry.toml` that ships with the pipeline takes the first form: literal URLs in `[rpc_endpoints]`
++and no placeholders at all. An alias then answers with nothing set in the environment, which is what a
++hand written `--rpc-url arbitrum` needs, while the environment override (`ARBITRUM_RPC_URL` and
++friends) reaches the rows through `networks.sh`. A `${VAR}` placeholder stays correct for an endpoint
++that must come from the environment, as long as the variable is always set.
++
+ ## The table on screen
+ 
+ `screen-all.sh` prints the same facts as columns, with three markers that carry what the columns have
+diff --git a/networks.sh b/networks.sh
+--- a/networks.sh
++++ b/networks.sh
+@@ -41,15 +41,16 @@
+ #   RESULT token=<addr> symbol=<sym> proxy=<none|clone|erc1967|zeppelinos|beacon|custom|unknown>
+ #          admin=<none|owner|roles|owner+roles|unknown> diamond=<0|1> hooks=<0|1> pausable=<0|1>
+ #          burn=<na|ok|blocked|unknown> fee_bps=<na|unknown|N> err=<-|rpc|chain|nocode|notoken>
+-# and screen-all.sh repeats those facts and adds net=<network> test=<Success|Failure|Skipped>
+-#          block=<N> fee_addr=<addr> status=<CLEAN|WARN|FAIL> to the line it prints per row.
++# and screen-all.sh repeats those facts, symbol included, and adds net=<network>
++#          test=<Success|Failure|Skipped> block=<N> fee_addr=<addr> status=<CLEAN|WARN|FAIL>
++#          to the line it prints per row.
+ #
+ # The fork test does not print a RESULT line: it emits a ScreenResult event and screen-all.sh reads
+ # it out of the JSON that forge serializes, which is why the fee and the burn can be
+ # folded in without either side parsing the other's text.
+ 
+ # result_fields reads that stream on stdin and prints one tab separated row in a fixed order:
+-# proxy, admin, diamond, hooks, pausable, burn, fee_bps, err. A key that never appeared stays "-", so a caller
++# symbol, proxy, admin, diamond, hooks, pausable, burn, fee_bps, err. A key that never appeared stays "-", so a caller
+ # never sed's a single key out of a line and a missing line cannot look like a field with a value.
+ result_fields() {
+   awk '
+@@ -60,7 +61,7 @@
+       }
+     }
+     END {
+-      n = split("proxy~admin~diamond~hooks~pausable~burn~fee_bps~err", key, "~")
++      n = split("symbol~proxy~admin~diamond~hooks~pausable~burn~fee_bps~err", key, "~")
+       for (i = 1; i <= n; i++) printf "%s\t", (key[i] in value ? value[key[i]] : "-")
+       printf "\n"
+     }
+diff --git a/screen-all.sh b/screen-all.sh
+--- a/screen-all.sh
++++ b/screen-all.sh
+@@ -138,7 +138,7 @@
+   net="${3:-robinhood}"
+   [ "$holder" = "-" ] && holder=""
+ 
+-  proxy=unknown admin=unknown diamond=0 hooks=0 pausable=0 burn=unknown fee=unknown err=-
++  symbol='-' proxy=unknown admin=unknown diamond=0 hooks=0 pausable=0 burn=unknown fee=unknown err=-
+   test_status='-' block='-' fee_addr='-' fabricated=0
+   fee_word='-' burn_word='-' amount_word='-' recv_word='-' fab_word='-' payer_word='-'
+ 
+@@ -159,7 +159,7 @@
+     # answers the read with "No such file or directory", which the trailing || true would then hide
+     # behind a row of defaults
+     row_fields=$(printf '%s\n' "$out" | result_fields || printf '')
+-    IFS=$'\t' read -r proxy admin diamond hooks pausable burn fee err <<< "$row_fields" || true
++    IFS=$'\t' read -r symbol proxy admin diamond hooks pausable burn fee err <<< "$row_fields" || true
+     # a screener that died before its RESULT line reports nothing, which must not read as CLEAN
+     [ -z "$silent" ] || err=noscreen
+ 
+@@ -246,8 +246,8 @@
+ 
+   printf '%-14s %-9s %-18s %-17s %-7s %-8s %s\n' \
+     "${token:0:12}..." "$net" "$proxydisp" "$admindisp" "$feepct" "$burn" "$status"
+-  printf 'RESULT token=%s net=%s proxy=%s admin=%s diamond=%s hooks=%s pausable=%s burn=%s fee_bps=%s err=%s test=%s block=%s fee_addr=%s status=%s\n' \
+-    "$token" "$net" "$proxy" "$admin" "$diamond" "$hooks" "$pausable" "$burn" "$fee" "$err" \
++  printf 'RESULT token=%s symbol=%s net=%s proxy=%s admin=%s diamond=%s hooks=%s pausable=%s burn=%s fee_bps=%s err=%s test=%s block=%s fee_addr=%s status=%s\n' \
++    "$token" "$symbol" "$net" "$proxy" "$admin" "$diamond" "$hooks" "$pausable" "$burn" "$fee" "$err" \
+     "$test_status" "$block" "$fee_addr" "$status"
+ done < "$LIST"
+ 
+diff --git a/selftest/README.md b/selftest/README.md
+--- a/selftest/README.md
++++ b/selftest/README.md
+@@ -51,9 +51,10 @@
+ 
+ `selftest.sh` and `beacon-e2e.sh` cover the two halves that can be tested without a real token:
+ 
+-* the reader, against the two synthetic results above, and the verdict ladder itself: `selftest.sh`
+-  now calls `status_of` directly for the rules that used to be a silent CLEAN (`beacon`, `pausable`,
+-  an unmeasured fee, and a contract that is not an ERC-20);
++* the reader, against the two synthetic results above, the verdict ladder itself, and the column order
++  of `result_fields`: `selftest.sh` calls `status_of` directly for the rules that used to be a silent
++  CLEAN (`beacon`, `pausable`, an unmeasured fee, and a contract that is not an ERC-20), and checks
++  that a synthetic `RESULT` line comes back as a row whose first column is `symbol`;
+ * the beacon branch of `check-token.sh`, against an empty anvil whose state is written with
+   `anvil_setCode` and `anvil_setStorageAt`. Three cases: a beacon that answers `implementation()`, a
+   beacon slot holding an address with no code, and an empty slot. The first two must read
+diff --git a/selftest/beacon-e2e.sh b/selftest/beacon-e2e.sh
+--- a/selftest/beacon-e2e.sh
++++ b/selftest/beacon-e2e.sh
+@@ -113,28 +113,29 @@
+ screen() {   # the screener itself, against the local node, human log and RESULT line on one stream
+   RPC_URL="$rpc" EXPECT_CHAIN="$chain" "$here/../check-token.sh" "$1" 2>&1 || true
+ }
+-field() {    # $1 = screener output, $2 = column number in the result_fields order
++field() {    # $1 = screener output, $2 = column number in the result_fields order:
++             # 1 symbol, 2 proxy, 3 admin, 4 diamond, 5 hooks, 6 pausable, 7 burn, 8 fee_bps, 9 err
+   printf '%s\n' "$1" | result_fields | cut -f"$2"
+ }
+ 
+ # case 1: the beacon answers
+ rpc_set anvil_setStorageAt "\"$token\"" "\"$beacon_slot\"" "\"$(pad64 "$beacon")\""
+ out=$(screen "$token")
+-check 'case 1: proxy=beacon'                 "$(field "$out" 1)" beacon
++check 'case 1: proxy=beacon'                 "$(field "$out" 2)" beacon
+ check 'case 1: the log names the implementation' \
+   "$(printf '%s\n' "$out" | grep -c "implementation: $impl" || true)" 1
+ 
+ # case 2: a nonzero slot with nothing behind it
+ rpc_set anvil_setStorageAt "\"$token\"" "\"$beacon_slot\"" "\"$(pad64 "$lonely")\""
+ out=$(screen "$token")
+-check 'case 2: still beacon, not none'       "$(field "$out" 1)" beacon
++check 'case 2: still beacon, not none'       "$(field "$out" 2)" beacon
+ check 'case 2: the log says the beacon did not answer' \
+   "$(printf '%s\n' "$out" | grep -c 'the beacon does not answer implementation()' || true)" 1
+ 
+ # case 3: the control, an empty beacon slot
+ rpc_set anvil_setStorageAt "\"$token\"" "\"$beacon_slot\"" "\"$zero_word\""
+ out=$(screen "$token")
+-check 'case 3: an empty slot is not a beacon' "$(field "$out" 1)" none
+-check 'case 3: no ERC-20 surface is err=notoken' "$(field "$out" 8)" notoken
++check 'case 3: an empty slot is not a beacon' "$(field "$out" 2)" none
++check 'case 3: no ERC-20 surface is err=notoken' "$(field "$out" 9)" notoken
+ 
+ if [ "$fail" = 0 ]; then printf '\nall checks passed\n'; else printf '\nchecks failed\n'; exit 1; fi
+diff --git a/selftest/selftest.sh b/selftest/selftest.sh
+--- a/selftest/selftest.sh
++++ b/selftest/selftest.sh
+@@ -48,6 +48,19 @@
+ check_row "$here/result.ok.json" "$here/expected.ok.txt" 'events are read out of the JSON'
+ check_row "$here/result.nologs.json" "$here/expected.nologs.txt" 'a result without logs reads as unknown, not as clean'
+ 
++# result_fields has to keep symbol as its first column: screen-all.sh prints the ticker in the RESULT
++# line it emits per row and reads it back with this reader, so a column that went missing would leave
++# every consumer of the row without the ticker and nothing else would notice
++row=$(printf 'RESULT token=0x1 symbol=ARB proxy=none admin=none diamond=0 hooks=0 pausable=0 burn=na fee_bps=na err=-\n' | result_fields)
++row=${row%$'\t'}   # the reader ends every row with a tab, which a readable expected value does not need
++want=$(printf 'ARB\tnone\tnone\t0\t0\t0\tna\tna\t-')
++if [ "$row" = "$want" ]; then
++  printf 'ok    result_fields carries symbol in the first column\n'
++else
++  printf 'FAIL  result_fields returned %s\n      want %s\n' "$row" "$want"
++  fail=1
++fi
++
+ # word_dec decodes the ABI words, and refuses a word that cannot fit in 64 bits rather than
+ # truncating it
+ got=$(word_dec '000000000000000000000000000000000000000000000000000000000000015e')
+diff --git a/foundry.toml b/foundry.toml
+--- a/foundry.toml
++++ b/foundry.toml
+@@ -18,11 +18,16 @@
+ ]
+ 
+ # The four networks the screener is used on most, plus the chain this protocol lives on.
+-# Every endpoint can be overridden with the matching variable, so nobody is stuck with a default.
+-# Public endpoints rot: if one stops answering, set the variable or swap the line.
++# Literal URLs on purpose. The foundry parser does not understand the bash form ${VAR:-default}: it
++# reads the name up to the closing brace, so an alias written that way resolves to the literal string
++# "ARBITRUM_RPC_URL:-https://arb1.arbitrum.io/rpc" and `forge test --rpc-url arbitrum` stops with
++# "environment variable ... not found". Defaults for the scripts live in networks.sh, which expands
++# ${NETWORK_RPC_URL:-default} itself and hands the resolved URL to both halves of a row, so an override
++# from the environment still applies to a whole row; a manual run passes --rpc-url <url>.
++# Public endpoints rot: if one stops answering, swap the line.
+ [rpc_endpoints]
+-robinhood = "${ROBINHOOD_RPC_URL:-https://rpc.mainnet.chain.robinhood.com}"
+-base      = "${BASE_RPC_URL:-https://mainnet.base.org}"
+-arbitrum  = "${ARBITRUM_RPC_URL:-https://arb1.arbitrum.io/rpc}"
+-bsc       = "${BSC_RPC_URL:-https://bsc-dataseed.bnbchain.org}"
+-mainnet   = "${MAINNET_RPC_URL:-https://ethereum-rpc.publicnode.com}"
++robinhood = "https://rpc.mainnet.chain.robinhood.com"
++base      = "https://mainnet.base.org"
++arbitrum  = "https://arb1.arbitrum.io/rpc"
++bsc       = "https://bsc-dataseed.bnbchain.org"
++mainnet   = "https://ethereum-rpc.publicnode.com"

@@ -1,0 +1,13 @@
+TOKEN          NET       PROXY              ADMIN             FEE%    BURN     STATUS
+-------------- --------  -----------------  ----------------- ------  -------  ------
+note  the foundry.toml alias arbitrum does not answer: rows use https://arb1.arbitrum.io/rpc, and a manual
+      "forge test --match-contract TokenScreen --rpc-url arbitrum" will fail until it does
+0x912ce59144... arbitrum  erc1967            owner             0.00    ok       WARN
+RESULT token=0x912ce59144191c1204e64559fe8253a0e49e6548 net=arbitrum proxy=erc1967 admin=owner diamond=0 hooks=1 pausable=0 burn=ok fee_bps=0 err=- test=Success block=529733894 fee_addr=0x278d858f05b94576c1e6f73285886876ff6ef8d2 status=WARN
+
+CLEAN   nothing in the report needs attention
+WARN    owner, roles, a proxy, a diamond, a transfer hook, or a measurement that did not
+        arrive: read the full report before depositing
+FAIL    a transfer fee, a blocked burn, or a run that did not finish, reason in brackets
+FEE%    a * marks a fee measured from a balance this test created, not one found on chain
+ADMIN   +pause marks a pause switch: whoever holds it can stop transfers later

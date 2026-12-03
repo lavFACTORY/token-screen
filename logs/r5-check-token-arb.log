@@ -1,0 +1,26 @@
+# tail of the human report, check-token.sh run on its own with the holder
+      the token interacts with the recipient contract around transfers; verify vault compatibility
+      with the fork test, do not assume a plain transferFrom will pass
+WARN  transfer callback hook detected: onTokenTransfer(address,uint256,bytes)
+      the token interacts with the recipient contract around transfers; verify vault compatibility
+      with the fork test, do not assume a plain transferFrom will pass
+      anything not listed above is absent, which is what you want for a staking token
+
+--- vault registry and launchpad
+      these two sections belong to chain 4663 and were skipped on chain 42161
+
+--- transfer simulation from 0x278d858f05b94576c1e6f73285886876ff6ef8d2
+      holder balance: 107531277384701604199288 [1.075e23], simulating a transfer of the whole balance
+FAIL  a transfer to 0x...dEaD does not go through: ragequit would park the 5% in lockedBurn instead of burning it
+WARN  a transfer to a contract does not go through, the token may refuse contracts
+
+note: if a transfer above is reported as blocked, run the script once more before
+concluding: a failing cast call can also be an RPC hiccup rather than a revert.
+
+fee_bps stays unknown in the RESULT line until that test runs and reports the number.
+fee-on-transfer is not visible from eth_call. Run the fork test on the same network:
+  TOKEN=0x912ce59144191c1204e64559fe8253a0e49e6548 forge test --match-contract TokenScreen --rpc-url robinhood -vv --json-file /tmp/screen.json --allow-failure
+  a holder is optional now: without one the test funds its own probe address.
+  a forge without --json-file (1.7.x) prints the same JSON to stdout: use --json and redirect it.
+  (add --rpc-url robinhood, --rpc-url base, --rpc-url arbitrum, --rpc-url bsc or --rpc-url mainnet)
+RESULT token=0x912ce59144191c1204e64559fe8253a0e49e6548 symbol=_ARB_ proxy=erc1967 admin=owner diamond=0 hooks=1 pausable=0 burn=blocked fee_bps=unknown err=-

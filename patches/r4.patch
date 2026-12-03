@@ -1,0 +1,449 @@
+diff --git a/check-token.sh b/check-token.sh
+--- a/check-token.sh
++++ b/check-token.sh
+@@ -43,7 +43,7 @@
+ #            current value: an already paused token fails the probe in the fork test instead
+ #   burn     na | ok | blocked, from the simulated transfer to 0x...dEaD
+ #   fee_bps  na without a holder, unknown when the fork test has to measure it, otherwise the number
+-#   err      - when the run went through, else rpc | chain | nocode
++#   err      - when the run went through, else rpc | chain | nocode | notoken
+ TOKEN='-'
+ HOLDER=''
+ R_SYMBOL='-'
+@@ -276,8 +276,17 @@
+ info "symbol:      $sym"
+ info "decimals:    $(read_call 'decimals()(uint8)')"
+ info "totalSupply: $(read_call 'totalSupply()(uint256)')"
+-[ -n "$(read_call 'decimals()(uint8)')" ] || bad "decimals() is missing, the vault would refuse this token"
+-[ -n "$(read_call 'balanceOf(address)(uint256)' "$ZERO")" ] || bad "balanceOf() is missing, the vault would refuse this token"
++# A contract with code that answers neither of these is not an ERC-20, and the vault would refuse it.
++# The line used to stay in the human report only, so a batch table showed CLEAN for an address that is
++# not a token at all. The row carries err=notoken instead, and the verdict turns any err into FAIL.
++if [ -z "$(read_call 'decimals()(uint8)')" ]; then
++  R_ERR=notoken
++  bad "decimals() is missing, the vault would refuse this token"
++fi
++if [ -z "$(read_call 'balanceOf(address)(uint256)' "$ZERO")" ]; then
++  R_ERR=notoken
++  bad "balanceOf() is missing, the vault would refuse this token"
++fi
+ 
+ printf '\n--- admin surface: present means the token can still change\n'
+ info "presence is read from the dispatcher (PUSH4 selector), not from a substring search"
+diff --git a/networks.sh b/networks.sh
+--- a/networks.sh
++++ b/networks.sh
+@@ -40,7 +40,7 @@
+ #
+ #   RESULT token=<addr> symbol=<sym> proxy=<none|clone|erc1967|zeppelinos|beacon|custom|unknown>
+ #          admin=<none|owner|roles|owner+roles|unknown> diamond=<0|1> hooks=<0|1> pausable=<0|1>
+-#          burn=<na|ok|blocked|unknown> fee_bps=<na|unknown|N> err=<-|rpc|chain|nocode>
++#          burn=<na|ok|blocked|unknown> fee_bps=<na|unknown|N> err=<-|rpc|chain|nocode|notoken>
+ # and screen-all.sh repeats those facts and adds net=<network> test=<Success|Failure|Skipped>
+ #          block=<N> fee_addr=<addr> status=<CLEAN|WARN|FAIL> to the line it prints per row.
+ #
+diff --git a/screen-all.sh b/screen-all.sh
+--- a/screen-all.sh
++++ b/screen-all.sh
+@@ -15,7 +15,7 @@
+ #   TOKEN   address, shortened
+ #   NET     network name
+ #   PROXY   none | clone | erc1967 | zeppelinos | beacon | custom, with +diamond when facets are present
+-#   ADMIN   none | owner | roles | owner+roles
++#   ADMIN   none | owner | roles | owner+roles, with +pause when a pause switch is present
+ #   FEE%    measured on a fork, in percent of the amount sent, two decimals, a * when the balance was
+ #           fabricated by the test; - when nothing was measured
+ #   BURN    ok when a transfer to 0x...dEaD goes through, blocked when it does not, na untested
+@@ -30,6 +30,15 @@
+ #   SCREEN_FORK=0       skip the fork test: fee and burn stay unmeasured, and status stays CLEAN on
+ #                       those two fields
+ #   SCREEN_FORK_PIN=N   fork every network at block N, so that a report can be replayed later
++#   SCREEN_CHECK_ALIAS=0  skip the one cast call per network that compares the foundry.toml alias
++#                       with the URL from networks.sh
++#
++# The endpoint is resolved once, in networks.sh, and the same URL goes to both halves of a row:
++# check-token.sh gets it in RPC_URL, the fork test in --rpc-url. An override from the environment
++# (ARBITRUM_RPC_URL and friends) therefore applies to the whole row, and no row can mix facts read
++# from one node with a fee measured on another. The [rpc_endpoints] alias in foundry.toml stays for
++# manual runs, and is compared once per network below: a stale alias, or one that stopped expanding,
++# would otherwise stay invisible until somebody ran it by hand.
+ #
+ # The fork test runs at -vv, and not for the traces: below verbosity 2 forge clears the logs of every
+ # test result before it serializes them, so the event would disappear with them. That is true of
+@@ -49,6 +58,30 @@
+ 
+ SCREEN_FORK="${SCREEN_FORK:-1}"
+ SCREEN_FORK_PIN="${SCREEN_FORK_PIN:-}"
++SCREEN_CHECK_ALIAS="${SCREEN_CHECK_ALIAS:-1}"
++
++# check_toml_alias <network> looks at the alias the manual command uses, once per network. It is
++# informational on purpose: the rows are built from the URL that networks.sh resolves, so a stale
++# alias cannot corrupt a row, and the check exists so that the drift that used to be silent is not.
++checked_nets=''
++check_toml_alias() {
++  [ "$SCREEN_CHECK_ALIAS" = 1 ] || return 0
++  case " $checked_nets " in *" $1 "*) return 0 ;; esac
++  checked_nets="$checked_nets $1"
++  alias_chain=$( cd "$here" && cast chain-id --rpc-url "$1" 2>/dev/null || printf '' )
++  case "$alias_chain" in
++    '')
++      printf 'note  the foundry.toml alias %s does not answer: rows use %s, and a manual\n' "$1" "$(rpc_url "$1")" >&2
++      printf '      "forge test --match-contract TokenScreen --rpc-url %s" will fail until it does\n' "$1" >&2
++      ;;
++    "$(chain_id "$1")") ;;
++    *)
++      printf 'WARN  the foundry.toml alias %s answers chain id %s, networks.sh expects %s: a run\n' \
++        "$1" "$alias_chain" "$(chain_id "$1")" >&2
++      printf '      made with that alias by hand screens another chain\n' >&2
++      ;;
++  esac
++}
+ 
+ # The event topic hashes are constants, cross checked against cast sig-event when it exists. Every
+ # failure in this block is loud: a table of empty columns reading as clean tokens is the one outcome
+@@ -86,8 +119,8 @@
+   done
+ fi
+ 
+-printf '%-14s %-9s %-18s %-11s %-7s %-8s %s\n' TOKEN NET PROXY ADMIN FEE% BURN STATUS
+-printf '%-14s %-9s %-18s %-11s %-7s %-8s %s\n' '--------------' '--------' '-----------------' '----------' '------' '-------' '------'
++printf '%-14s %-9s %-18s %-17s %-7s %-8s %s\n' TOKEN NET PROXY ADMIN FEE% BURN STATUS
++printf '%-14s %-9s %-18s %-17s %-7s %-8s %s\n' '--------------' '--------' '-----------------' '-----------------' '------' '-------' '------'
+ 
+ 
+ json_file=$(mktemp)
+@@ -114,7 +147,11 @@
+     # row of dashes that reads like a clean token
+     err=network
+   else
+-    out=$(RPC_URL="$(rpc_url "$net")" EXPECT_CHAIN="$(chain_id "$net")" \
++    check_toml_alias "$net"
++    # one resolution for the whole row: the same URL below goes to check-token.sh in RPC_URL and to
++    # forge in --rpc-url, so a row cannot read facts from one node and measure a fee on another
++    endpoint=$(rpc_url "$net")
++    out=$(RPC_URL="$endpoint" EXPECT_CHAIN="$(chain_id "$net")" \
+           "$here/check-token.sh" "$token" "$holder" 2>&1 || true)
+     silent=''
+     printf '%s\n' "$out" | grep -q '^RESULT ' || silent=1
+@@ -130,7 +167,7 @@
+       rm -f "$json_file"
+       env_args=(TOKEN="$token")
+       if [ -n "$holder" ]; then env_args+=(HOLDER="$holder"); fi
+-      run_args=(forge test --match-contract TokenScreen --rpc-url "$net" -vv --allow-failure)
++      run_args=(forge test --match-contract TokenScreen --rpc-url "$endpoint" -vv --allow-failure)
+       # a pinned block makes the report replayable, and lets the fork cache at
+       # ~/.foundry/cache/rpc/<chain>/<block>/ answer the second run without touching the endpoint
+       if [ -n "$SCREEN_FORK_PIN" ]; then run_args+=(--fork-block-number "$SCREEN_FORK_PIN"); fi
+@@ -201,10 +238,14 @@
+   [ "$fabricated" = 1 ] && [ "$feepct" != '-' ] && feepct="${feepct}*"
+   proxydisp="$proxy"
+   if [ "$diamond" = 1 ] && [ "$proxy" != unknown ]; then proxydisp="$proxy+diamond"; fi
++  # the pause switch has no column of its own and is the reason several WARN rows deserve a second
++  # look, so it rides along with the admin surface it belongs to
++  admindisp="$admin"
++  if [ "$pausable" = 1 ] && [ "$admin" != unknown ]; then admindisp="${admin}+pause"; fi
+   [ "$err" = '-' ] || status="$status($err)"
+ 
+-  printf '%-14s %-9s %-18s %-11s %-7s %-8s %s\n' \
+-    "${token:0:12}..." "$net" "$proxydisp" "$admin" "$feepct" "$burn" "$status"
++  printf '%-14s %-9s %-18s %-17s %-7s %-8s %s\n' \
++    "${token:0:12}..." "$net" "$proxydisp" "$admindisp" "$feepct" "$burn" "$status"
+   printf 'RESULT token=%s net=%s proxy=%s admin=%s diamond=%s hooks=%s pausable=%s burn=%s fee_bps=%s err=%s test=%s block=%s fee_addr=%s status=%s\n' \
+     "$token" "$net" "$proxy" "$admin" "$diamond" "$hooks" "$pausable" "$burn" "$fee" "$err" \
+     "$test_status" "$block" "$fee_addr" "$status"
+@@ -215,3 +256,4 @@
+ printf '        arrive: read the full report before depositing\n'
+ printf 'FAIL    a transfer fee, a blocked burn, or a run that did not finish, reason in brackets\n'
+ printf 'FEE%%    a * marks a fee measured from a balance this test created, not one found on chain\n'
++printf 'ADMIN   +pause marks a pause switch: whoever holds it can stop transfers later\n'
+diff --git a/RESULT-contract.md b/RESULT-contract.md
+--- a/RESULT-contract.md
++++ b/RESULT-contract.md
+@@ -22,7 +22,7 @@
+ | `pausable` | `1` when the token has a pause switch, so transfers can be stopped later. Presence of the switch, not its current value: a token that is paused right now fails the fork probe instead, and lands on `fee_bps=unknown` | check-token.sh |
+ | `burn` | `na` untested, `ok` or `blocked` from a real transfer to `0x...dEaD`, `unknown` when the fork test could not measure it | check-token.sh simulates it, the fork test measures it |
+ | `fee_bps` | `na` when no fork test ran, `unknown` when it ran and measured nothing, otherwise the measured basis points | the fork test |
+-| `err` | `-` fine, else `rpc`, `chain`, `nocode` (check-token.sh) or `network`, `noscreen`, `fork`, `forkparse` (screen-all.sh) | see values |
++| `err` | `-` fine, else `rpc`, `chain`, `nocode`, `notoken` (check-token.sh) or `network`, `noscreen`, `fork`, `forkparse` (screen-all.sh) | see values |
+ | `net` | the network name from the list | screen-all.sh |
+ | `test` | the status forge reported for `test_screen` | screen-all.sh, from the JSON |
+ | `block` | the fork's block number after the test | screen-all.sh, from the JSON |
+@@ -103,6 +103,12 @@
+ | EIP-2535 diamond | facet selectors in the dispatcher | `diamond=1` | 
+ | transparent proxy admin | **not read.** The upgrade authority sits in the ERC-1967 admin slot, which is not asked for | safe: any `proxy != none` is already `WARN`, but the report does not name the admin |
+ 
++A nonzero value in the beacon slot is enough to record `proxy=beacon`, even when the beacon cannot be
++reached or points at an address with no code. A torn read, or an unrelated value that happens to sit
++in that slot, must not render as `proxy=none`, and any `proxy != none` is already a warning, so the
++reading is conservative in the safe direction; the price is a possible extra `WARN`. Both readings
++are pinned by `selftest/beacon-e2e.sh` against a local anvil.
++
+ ## Failing loudly
+ 
+ Every way the fork test can fail to deliver a number has its own `err`, and the table shows it:
+@@ -113,14 +119,65 @@
+ | `forkparse` | the file was written, but no `test_screen` result or no `ScreenResult` event is in it |
+ | `noscreen` | `check-token.sh` produced no `RESULT` line at all |
+ | `network` | the list names a network that `networks.sh` does not know |
++| `notoken` | the address has code, but answers neither `decimals()` nor `balanceOf()`: it is not an ERC-20, and the vault would refuse it |
+ 
+ `forkparse` is the one that matters most: it is what a renamed event, a downgraded forge, or a
+ verbosity regression looks like. Without it those cases would all render as a clean token.
++
++## Where the endpoint comes from
++
++`screen-all.sh` resolves the network once, through `rpc_url` in `networks.sh`, and hands the same URL
++to both halves of a row: `check-token.sh` gets it in `RPC_URL`, the fork test gets it in `--rpc-url`.
++An override from the environment (`ARBITRUM_RPC_URL` and friends) therefore applies to the whole row,
++and a row cannot mix facts read from one node with a fee measured on another.
++
++`[rpc_endpoints]` in `foundry.toml` stays for manual runs, and `screen-all.sh` looks at it once per
++network: an alias that stopped resolving, or one that points at another chain, prints a note or a
++warning without touching any row. `SCREEN_CHECK_ALIAS=0` skips that check, which costs one
++`cast chain-id` per network.
++
++Two consequences worth knowing:
++
++* `forge test --match-contract TokenScreen --rpc-url arbitrum` run by hand still goes through the
++  alias, so it ignores `ARBITRUM_RPC_URL`. The batch does not: it passes the resolved URL.
++* `block=` comes from `fork_block_number`, which forge 1.7.x does not write, so on that release every
++  row shows `block=-`. Use `SCREEN_FORK_PIN=<N>` when a report has to be replayable.
++
++## foundry.toml: endpoints and placeholders
++
++Endpoints in `[rpc_endpoints]` are plain URLs. Foundry expands `${VAR}` placeholders, and only that
++form: the configuration reference documents it for `rpc_endpoints` URLs and `auth` ("URLs and `auth`
++may contain `${VAR}` placeholders, which are resolved from the environment when the endpoint is used,
++so an unset variable only fails where that endpoint is needed"), and the page for `eth_rpc_url` adds
++that there a placeholder is "only expanded through an `rpc_endpoints` alias, not in a URL written here
++directly".
++
++Bash syntax such as `${ARBITRUM_RPC_URL:-https://arb1.arbitrum.io/rpc}` is not part of that grammar.
++The placeholder is read up to the closing brace, so the variable being looked up is named
++`ARBITRUM_RPC_URL:-https://arb1.arbitrum.io/rpc`, which is never set, and the run fails when that
++endpoint is first used. The failure is lazy, so a broken line can sit in the file unnoticed until the
++network it names is screened.
++
++Defaults therefore live in `networks.sh`, where bash owns the `${VAR:-default}` form, and the alias
++check above is what keeps the two files in step.
++
++## The table on screen
++
++`screen-all.sh` prints the same facts as columns, with three markers that carry what the columns have
++no field for:
++
++| marker | where | meaning |
++| --- | --- | --- |
++| `+diamond` | PROXY | `diamond=1`: the dispatcher is not the whole contract |
++| `+pause` | ADMIN | `pausable=1`: a pause switch exists and whoever holds it can stop transfers |
++| `*` | FEE% | the balance the fee was measured from was fabricated by the test, not found on chain |
+ 
+ ## Still to do
+ 
+ * `screen.sh`: if it only sets `RPC_URL` and `EXPECT_CHAIN` and execs the screener, its `RESULT` line
+   passes through untouched and nothing changes. If it rewrites the output, it must not drop the line,
+-  and it can print its own `RESULT ... status=<CLEAN|WARN|FAIL>` from `status_of`.
++  and it can print its own `RESULT ... status=<CLEAN|WARN|FAIL>` from `status_of`. If it hands the
++  network name to forge as an alias, it should pass the URL from `rpc_url` the same way
++  `screen-all.sh` does, or the interactive run and the batch run can end up on two different nodes.
+ * `--json` or `FORMAT=tsv`: still not needed as an output mode. The tab separated row exists as a
+   derived view of the stream: `./screen-all.sh | grep '^RESULT ' | result_fields`.
+diff --git a/selftest/selftest.sh b/selftest/selftest.sh
+--- a/selftest/selftest.sh
++++ b/selftest/selftest.sh
+@@ -62,4 +62,23 @@
+ got=$(printf '' | jq -r --arg sr "$SIG_SCREEN_RESULT" --arg sp "$SIG_SCREEN_PROBE" "$JQ_READ")
+ [ -z "$got" ] && printf 'ok    an empty stream produces no row\n' || { printf 'FAIL  empty stream produced %s\n' "$got"; fail=1; }
+ 
++# the verdict ladder, one line per rule that used to be a silent CLEAN. status_of lives in networks.sh
++# and is the only place a verdict is computed, so these cover what the table will print
++check_status() {   # $1 = expected, $2 = what, rest = arguments for status_of
++  local want=$1 what=$2 got
++  shift 2
++  got=$(status_of "$@")
++  if [ "$got" = "$want" ]; then
++    printf 'ok    %s\n' "$what"
++  else
++    printf 'FAIL  %s\n      got %s, want %s\n' "$what" "$got" "$want"
++    fail=1
++  fi
++}
++check_status CLEAN 'facts with nothing on them are CLEAN'       none none 0 0 0 na na -
++check_status WARN  'a beacon proxy is a WARN'                   beacon none 0 0 0 na na -
++check_status WARN  'a pause switch is a WARN'                   none none 0 0 1 na na -
++check_status WARN  'an unmeasured fee is a WARN'                none none 0 0 0 ok unknown -
++check_status FAIL  'a contract that is not an ERC-20 is a FAIL' none none 0 0 0 na na notoken
++
+ if [ "$fail" = 0 ]; then printf '\nall checks passed\n'; else printf '\nchecks failed\n'; exit 1; fi
+diff --git a/selftest/README.md b/selftest/README.md
+--- a/selftest/README.md
++++ b/selftest/README.md
+@@ -42,3 +42,23 @@
+ The `topic0` line printed there is the deciding one: it must show the two hashes from `networks.sh`.
+ If it shows something else, or `logs` is 0, the event never reached the JSON and the reason is in the
+ `-vv` gate, the event name, or the topic hashes.
++## beacon-e2e.sh, and the ladder
++
++```
++./beacon-e2e.sh          # needs anvil, cast, curl and jq; prints SKIP when one is missing
++./beacon-e2e.sh --keep   # leave anvil running afterwards
++```
++
++`selftest.sh` and `beacon-e2e.sh` cover the two halves that can be tested without a real token:
++
++* the reader, against the two synthetic results above, and the verdict ladder itself: `selftest.sh`
++  now calls `status_of` directly for the rules that used to be a silent CLEAN (`beacon`, `pausable`,
++  an unmeasured fee, and a contract that is not an ERC-20);
++* the beacon branch of `check-token.sh`, against an empty anvil whose state is written with
++  `anvil_setCode` and `anvil_setStorageAt`. Three cases: a beacon that answers `implementation()`, a
++  beacon slot holding an address with no code, and an empty slot. The first two must read
++  `proxy=beacon`, the third `proxy=none`, which is the same control the live ARB run gave on
++  arbitrum.
++
++The fixtures answer no ERC-20 method, so `beacon-e2e.sh` also pins `err=notoken`: a contract with
++code that is not a token must not come out as a clean row.
+diff --git a/selftest/beacon-e2e.sh b/selftest/beacon-e2e.sh
+new file mode 100755
+--- /dev/null
++++ b/selftest/beacon-e2e.sh
+@@ -0,0 +1,140 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: MIT
++# The beacon branch of check-token.sh, against a chain that is not a chain: anvil is started empty and
++# the token, the beacon and the implementation are written into its state with anvil_setCode and
++# anvil_setStorageAt. No fork, no network, no need to find a real BeaconProxy anywhere, and the same
++# answer on every run.
++#
++#   ./beacon-e2e.sh          needs anvil, cast, curl and jq; prints SKIP when one of them is missing
++#   ./beacon-e2e.sh --keep   leave anvil running afterwards for hand inspection
++#
++# Three cases, each read out of the RESULT line check-token.sh prints:
++#   1. a nonzero beacon slot, the beacon answers implementation(), that implementation has code
++#      -> proxy=beacon, and the log names the implementation it scanned
++#   2. a nonzero beacon slot whose value has nothing behind it
++#      -> still proxy=beacon: the branch is conservative on purpose, because a value in that slot that
++#         cannot be resolved must not read as "no proxy"
++#   3. an empty beacon slot
++#      -> proxy=none, the same control the live ARB run on arbitrum gave: no false beacon on an
++#         ERC-1967 token
++#
++# What is not asserted here: the admin surface. Reading owner() or paused() needs a dispatcher with
++# real selectors, and hand written runtime bytecode for that would test the fixture instead of the
++# screener. The fixtures below answer no ERC-20 method at all, so every case also lands on
++# err=notoken. That is expected, and case 3 asserts it: a contract with code that is not an ERC-20
++# must not pass as a clean row.
++set -euo pipefail
++
++here=$(cd "$(dirname "$0")" && pwd)
++# shellcheck source=../networks.sh
++. "$here/../networks.sh"
++
++for tool in anvil cast curl jq; do
++  command -v "$tool" >/dev/null 2>&1 || { printf 'SKIP  %s is not installed, nothing to test\n' "$tool"; exit 0; }
++done
++
++port=${ANVIL_PORT:-8549}
++rpc="http://127.0.0.1:$port"
++chain=42161                     # anvil reports this chain id, so EXPECT_CHAIN matches
++token=0x1111111111111111111111111111111111111111
++beacon=0x2222222222222222222222222222222222222222
++impl=0x3333333333333333333333333333333333333333
++lonely=0x4444444444444444444444444444444444444444    # a value in the slot with nothing behind it
++zero_word=0x0000000000000000000000000000000000000000000000000000000000000000
++# keccak256("eip1967.proxy.beacon") minus 1, written out here on purpose: a test that imported the
++# constant from check-token.sh would pass even if that constant were wrong
++beacon_slot=0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50
++# PUSH1 0 PUSH1 0 REVERT: code with a size that answers nothing
++plain_code=0x60006000fd
++# PUSH20 <impl> PUSH1 00 MSTORE PUSH1 20 PUSH1 00 RETURN: answers implementation() and nothing else
++beacon_code="0x73${impl#0x}60005260206000f3"
++
++pad64() {   # an address, or any short hex string, as a 32 byte storage word
++  local h=${1#0x}
++  printf '0x%0*d%s' $((64 - ${#h})) 0 "$h"
++}
++
++rpc_call() {   # $1 = method, rest = JSON encoded parameters
++  local method=$1 params='[]'
++  shift
++  [ "$#" -eq 0 ] || params="[$*]"
++  curl -s -H 'Content-Type: application/json' --data \
++    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}" "$rpc"
++}
++rpc_set() {    # same arguments; stops the test when the node answers with an error
++  local method=$1 out
++  out=$(rpc_call "$@")
++  if printf '%s' "$out" | jq -e 'has("error")' >/dev/null 2>&1; then
++    printf 'FAIL  %s answered %s\n' "$method" "$(printf '%s' "$out" | jq -c '.error')" >&2
++    exit 1
++  fi
++}
++
++keep=0
++if [ "${1:-}" = '--keep' ]; then keep=1; fi
++
++log=$(mktemp)
++anvil --chain-id "$chain" --port "$port" >"$log" 2>&1 &
++anvil_pid=$!
++cleanup() {
++  if [ "$keep" = 1 ]; then
++    printf 'anvil still running on %s, pid %s\n' "$rpc" "$anvil_pid"
++  else
++    kill "$anvil_pid" 2>/dev/null || true
++  fi
++  rm -f "$log"
++}
++trap cleanup EXIT
++
++ready=''
++for _ in $(seq 1 100); do
++  if cast chain-id --rpc-url "$rpc" >/dev/null 2>&1; then ready=1; break; fi
++  sleep 0.1
++done
++if [ -z "$ready" ]; then
++  printf 'FAIL  anvil did not answer on %s\n' "$rpc" >&2
++  tail -n5 "$log" >&2
++  exit 1
++fi
++
++rpc_set anvil_setCode "\"$token\"" "\"$plain_code\""
++rpc_set anvil_setCode "\"$beacon\"" "\"$beacon_code\""
++rpc_set anvil_setCode "\"$impl\"" "\"$plain_code\""
++
++fail=0
++check() {   # $1 = what, $2 = got, $3 = want
++  if [ "$2" = "$3" ]; then
++    printf 'ok    %s\n' "$1"
++  else
++    printf 'FAIL  %s\n      got  %s\n      want %s\n' "$1" "$2" "$3"
++    fail=1
++  fi
++}
++screen() {   # the screener itself, against the local node, human log and RESULT line on one stream
++  RPC_URL="$rpc" EXPECT_CHAIN="$chain" "$here/../check-token.sh" "$1" 2>&1 || true
++}
++field() {    # $1 = screener output, $2 = column number in the result_fields order
++  printf '%s\n' "$1" | result_fields | cut -f"$2"
++}
++
++# case 1: the beacon answers
++rpc_set anvil_setStorageAt "\"$token\"" "\"$beacon_slot\"" "\"$(pad64 "$beacon")\""
++out=$(screen "$token")
++check 'case 1: proxy=beacon'                 "$(field "$out" 1)" beacon
++check 'case 1: the log names the implementation' \
++  "$(printf '%s\n' "$out" | grep -c "implementation: $impl" || true)" 1
++
++# case 2: a nonzero slot with nothing behind it
++rpc_set anvil_setStorageAt "\"$token\"" "\"$beacon_slot\"" "\"$(pad64 "$lonely")\""
++out=$(screen "$token")
++check 'case 2: still beacon, not none'       "$(field "$out" 1)" beacon
++check 'case 2: the log says the beacon did not answer' \
++  "$(printf '%s\n' "$out" | grep -c 'the beacon does not answer implementation()' || true)" 1
++
++# case 3: the control, an empty beacon slot
++rpc_set anvil_setStorageAt "\"$token\"" "\"$beacon_slot\"" "\"$zero_word\""
++out=$(screen "$token")
++check 'case 3: an empty slot is not a beacon' "$(field "$out" 1)" none
++check 'case 3: no ERC-20 surface is err=notoken' "$(field "$out" 8)" notoken
++
++if [ "$fail" = 0 ]; then printf '\nall checks passed\n'; else printf '\nchecks failed\n'; exit 1; fi

@@ -1,0 +1,250 @@
+--- a/check-token.sh
++++ b/check-token.sh
+@@ -35,10 +35,12 @@
+ # line for the same token keeps the last value of every key: the batch script uses that to fold the
+ # ScreenResult event of the fork test into the facts read here.
+ #
+-#   proxy    none | clone | erc1967 | zeppelinos | custom, joined with + when a clone is behind a proxy
++#   proxy    none | clone | erc1967 | zeppelinos | beacon | custom, joined with + when several apply
+ #   admin    none | owner | roles | owner+roles
+ #   diamond  1 when EIP-2535 facets are present
+ #   hooks    1 when a transfer callback is present (transferAndCall, onTokenTransfer, tokensReceived)
++#   pausable 1 when the token has a pause switch, so transfers can be stopped later. Presence, not the
++#            current value: an already paused token fails the probe in the fork test instead
+ #   burn     na | ok | blocked, from the simulated transfer to 0x...dEaD
+ #   fee_bps  na without a holder, unknown when the fork test has to measure it, otherwise the number
+ #   err      - when the run went through, else rpc | chain | nocode
+@@ -51,14 +53,15 @@
+ R_HOOKS='0'
+ R_BURN='na'
+ R_FEE_BPS='na'
++R_PAUSABLE='0'
+ R_ERR='-'
+ result_emitted=''
+ 
+ emit_result() {
+   [ -z "$result_emitted" ] || return 0
+   result_emitted=1
+-  printf 'RESULT token=%s symbol=%s proxy=%s admin=%s diamond=%s hooks=%s burn=%s fee_bps=%s err=%s\n' \
+-    "$TOKEN" "$R_SYMBOL" "$R_PROXY" "$R_ADMIN" "$R_DIAMOND" "$R_HOOKS" "$R_BURN" "$R_FEE_BPS" "$R_ERR"
++  printf 'RESULT token=%s symbol=%s proxy=%s admin=%s diamond=%s hooks=%s pausable=%s burn=%s fee_bps=%s err=%s\n' \
++    "$TOKEN" "$R_SYMBOL" "$R_PROXY" "$R_ADMIN" "$R_DIAMOND" "$R_HOOKS" "$R_PAUSABLE" "$R_BURN" "$R_FEE_BPS" "$R_ERR"
+ }
+ # on EXIT and not at the end of the script: the early exits below are the runs whose RESULT line a
+ # batch caller needs most.
+@@ -91,6 +94,11 @@
+ # The zeppelinos slot is what older proxies use, among them USDC: it is not ERC-1967, so a check that
+ # only knows ERC-1967 reports "no admin surface" for a token that has one.
+ ZOS_SLOT=0x7050c9e0f4ca769c69bd3a8ef740bc37934f8e2c036e5a723fd8ee048ed3f8c3
++# The beacon slot is the third way to upgrade a token: the proxy stores the address of a beacon
++# contract, and the beacon answers implementation(). Without this a token behind a BeaconProxy has an
++# empty implementation slot and an empty zeppelinos slot, so it is reported as "no proxy" while its
++# logic can be replaced. Slot value: keccak256("eip1967.proxy.beacon") minus 1.
++BEACON_SLOT=0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50
+ PROTOCOL_CHAIN=4663
+ EXPECT_CHAIN="${EXPECT_CHAIN:-$PROTOCOL_CHAIN}"
+ 
+@@ -201,6 +209,34 @@
+   if [ "$scan_target" = "$TOKEN" ] && [ "${#code}" -le 12000 ]; then
+     info "if this token is a proxy of a custom design, the admin surface below is the one of the proxy"
+     info "itself and can be incomplete: confirm the implementation address on the explorer"
++  fi
++fi
++
++# Beacon proxies answer neither of the two slots and delegate implementation() to the implementation
++# itself, so they can only be found by reading the beacon slot and asking the beacon. The slot is read
++# from the address being scanned, like the other two, so a clone whose implementation is a beacon
++# proxy resolves twice. A beacon proxy whose implementation cannot be resolved is still a proxy: it is
++# recorded as "beacon" even when the implementation stays unknown, which is the point, because
++# proxy != none is a warning and silence here would be a false CLEAN.
++beacon_addr=$(cast storage "$scan_target" "$BEACON_SLOT" --rpc-url "$RPC" 2>/dev/null || printf '')
++beacon_addr="0x$(printf '%s' "$beacon_addr" | tail -c 40)"
++if [ -n "${beacon_addr#0x}" ] && [ "$(lower "$beacon_addr")" != "$ZERO" ]; then
++  add_proxy beacon
++  warn "beacon proxy: the beacon at $beacon_addr decides which code runs"
++  resolved=$(cast call "$beacon_addr" 'implementation()(address)' --rpc-url "$RPC" 2>/dev/null || printf '')
++  resolved="0x$(printf '%s' "$resolved" | tail -c 40)"
++  if [ -n "${resolved#0x}" ] && [ "$(lower "$resolved")" != "$ZERO" ]; then
++    impl_code=$(cast code "$resolved" --rpc-url "$RPC")
++    if [ "${#impl_code}" -gt 2 ]; then
++      info "implementation: $resolved"
++      info "admin surface below is read from the implementation"
++      code="$impl_code"
++      scan_target="$resolved"
++    else
++      info "the beacon points at $resolved, which has no code: the admin surface below is incomplete"
++    fi
++  else
++    info "the beacon does not answer implementation(): the admin surface below is the proxy's own one"
+   fi
+ fi
+ 
+@@ -266,6 +302,9 @@
+   info "access control is role based (hasRole is present)"
+ fi
+ if has 'paused()'; then
++  # presence, not the current value: the switch is what matters, because whoever holds it can stop
++  # transfers of a token that is staked in a vault. The value itself is reported here for a human.
++  R_PAUSABLE=1
+   warn "paused() = $(read_call 'paused()(bool)'), transfers can be stopped"
+ else
+   ok "no pause()"
+--- a/networks.sh
++++ b/networks.sh
+@@ -38,18 +38,18 @@
+ # is the only contract between the scripts: no caller parses the human report, and a new key can be
+ # added by the emitter without touching this side.
+ #
+-#   RESULT token=<addr> symbol=<sym> proxy=<none|clone|erc1967|zeppelinos|custom|unknown>
+-#          admin=<none|owner|roles|owner+roles|unknown> diamond=<0|1> hooks=<0|1>
++#   RESULT token=<addr> symbol=<sym> proxy=<none|clone|erc1967|zeppelinos|beacon|custom|unknown>
++#          admin=<none|owner|roles|owner+roles|unknown> diamond=<0|1> hooks=<0|1> pausable=<0|1>
+ #          burn=<na|ok|blocked|unknown> fee_bps=<na|unknown|N> err=<-|rpc|chain|nocode>
+-# and screen-all.sh adds net=<network> test=<Success|Failure|Skipped> block=<N> fee_addr=<addr>
+-# status=<CLEAN|WARN|FAIL> to the line it prints per row.
++# and screen-all.sh repeats those facts and adds net=<network> test=<Success|Failure|Skipped>
++#          block=<N> fee_addr=<addr> status=<CLEAN|WARN|FAIL> to the line it prints per row.
+ #
+ # The fork test does not print a RESULT line: it emits a ScreenResult event and screen-all.sh reads
+ # it out of the JSON that forge serializes, which is why the fee and the burn can be
+ # folded in without either side parsing the other's text.
+ 
+ # result_fields reads that stream on stdin and prints one tab separated row in a fixed order:
+-# proxy, admin, diamond, hooks, burn, fee_bps, err. A key that never appeared stays "-", so a caller
++# proxy, admin, diamond, hooks, pausable, burn, fee_bps, err. A key that never appeared stays "-", so a caller
+ # never sed's a single key out of a line and a missing line cannot look like a field with a value.
+ result_fields() {
+   awk '
+@@ -60,7 +60,7 @@
+       }
+     }
+     END {
+-      n = split("proxy~admin~diamond~hooks~burn~fee_bps~err", key, "~")
++      n = split("proxy~admin~diamond~hooks~pausable~burn~fee_bps~err", key, "~")
+       for (i = 1; i <= n; i++) printf "%s\t", (key[i] in value ? value[key[i]] : "-")
+       printf "\n"
+     }
+@@ -128,11 +128,11 @@
+   printf '%d' "0x${s:48}"
+ }
+ 
+-# status_of <proxy> <admin> <diamond> <hooks> <burn> <fee_bps> <err> prints CLEAN, WARN or FAIL.
++# status_of <proxy> <admin> <diamond> <hooks> <pausable> <burn> <fee_bps> <err> prints CLEAN, WARN or FAIL.
+ # The verdict is computed here and nowhere else: the facts and the fork measurement arrive from two
+ # different runs, so a status baked into the screener would be missing the fee every time.
+ status_of() {
+-  local proxy="$1" admin="$2" diamond="$3" hooks="$4" burn="$5" fee="$6" err="$7"
++  local proxy="$1" admin="$2" diamond="$3" hooks="$4" pausable="$5" burn="$6" fee="$7" err="$8"
+   # a run that did not finish has no clean token behind it
+   [ "$err" = '-' ] || { printf FAIL; return 0; }
+   case "$burn" in
+@@ -157,6 +157,9 @@
+   esac
+   [ "$diamond" = 1 ] && { printf WARN; return 0; }
+   [ "$hooks" = 1 ] && { printf WARN; return 0; }
++  # the pause switch is a risk on its own: a token whose pauser is neither owner() nor a role would
++  # otherwise look clean while its transfers can be stopped, so it is a separate field and not a note
++  [ "$pausable" = 1 ] && { printf WARN; return 0; }
+   printf CLEAN
+ }
+ 
+--- a/screen-all.sh
++++ b/screen-all.sh
+@@ -14,7 +14,7 @@
+ # Columns:
+ #   TOKEN   address, shortened
+ #   NET     network name
+-#   PROXY   none | clone | erc1967 | zeppelinos | custom, with +diamond when facets are present
++#   PROXY   none | clone | erc1967 | zeppelinos | beacon | custom, with +diamond when facets are present
+ #   ADMIN   none | owner | roles | owner+roles
+ #   FEE%    measured on a fork, in percent of the amount sent, two decimals, a * when the balance was
+ #           fabricated by the test; - when nothing was measured
+@@ -105,7 +105,7 @@
+   net="${3:-robinhood}"
+   [ "$holder" = "-" ] && holder=""
+ 
+-  proxy=unknown admin=unknown diamond=0 hooks=0 burn=unknown fee=unknown err=-
++  proxy=unknown admin=unknown diamond=0 hooks=0 pausable=0 burn=unknown fee=unknown err=-
+   test_status='-' block='-' fee_addr='-' fabricated=0
+   fee_word='-' burn_word='-' amount_word='-' recv_word='-' fab_word='-' payer_word='-'
+ 
+@@ -122,7 +122,7 @@
+     # answers the read with "No such file or directory", which the trailing || true would then hide
+     # behind a row of defaults
+     row_fields=$(printf '%s\n' "$out" | result_fields || printf '')
+-    IFS=$'\t' read -r proxy admin diamond hooks burn fee err <<< "$row_fields" || true
++    IFS=$'\t' read -r proxy admin diamond hooks pausable burn fee err <<< "$row_fields" || true
+     # a screener that died before its RESULT line reports nothing, which must not read as CLEAN
+     [ -z "$silent" ] || err=noscreen
+ 
+@@ -196,7 +196,7 @@
+     fi
+   fi
+ 
+-  status=$(status_of "$proxy" "$admin" "$diamond" "$hooks" "$burn" "$fee" "$err")
++  status=$(status_of "$proxy" "$admin" "$diamond" "$hooks" "$pausable" "$burn" "$fee" "$err")
+   feepct=$(fee_percent "$fee")
+   [ "$fabricated" = 1 ] && [ "$feepct" != '-' ] && feepct="${feepct}*"
+   proxydisp="$proxy"
+@@ -205,8 +205,8 @@
+ 
+   printf '%-14s %-9s %-18s %-11s %-7s %-8s %s\n' \
+     "${token:0:12}..." "$net" "$proxydisp" "$admin" "$feepct" "$burn" "$status"
+-  printf 'RESULT token=%s net=%s proxy=%s admin=%s diamond=%s hooks=%s burn=%s fee_bps=%s err=%s test=%s block=%s fee_addr=%s status=%s\n' \
+-    "$token" "$net" "$proxy" "$admin" "$diamond" "$hooks" "$burn" "$fee" "$err" \
++  printf 'RESULT token=%s net=%s proxy=%s admin=%s diamond=%s hooks=%s pausable=%s burn=%s fee_bps=%s err=%s test=%s block=%s fee_addr=%s status=%s\n' \
++    "$token" "$net" "$proxy" "$admin" "$diamond" "$hooks" "$pausable" "$burn" "$fee" "$err" \
+     "$test_status" "$block" "$fee_addr" "$status"
+ done < "$LIST"
+ 
+--- a/RESULT-contract.md
++++ b/RESULT-contract.md
+@@ -8,17 +8,18 @@
+ ```
+ 
+ Space separated `key=value` pairs, fixed order, no value contains a space.
+-`screen-all.sh` adds `net=<network>`, `test=<Success|Failure|Skipped>`, `block=<N>`,
+-`fee_addr=<addr>` and `status=<CLEAN|WARN|FAIL>` to the line it prints per row.
++`screen-all.sh` repeats the facts above and adds `net=<network>`, `test=<Success|Failure|Skipped>`,
++`block=<N>`, `fee_addr=<addr>` and `status=<CLEAN|WARN|FAIL>` to the line it prints per row.
+ 
+ | key | values | written by |
+ | --- | --- | --- |
+ | `token` | the address as given | check-token.sh, screen-all.sh |
+ | `symbol` | `symbol()`, non `[A-Za-z0-9._-]` replaced by `_`, cut to 16 chars, `-` when empty | check-token.sh |
+-| `proxy` | `none`, `clone`, `erc1967`, `zeppelinos`, `custom`, joined with `+` (a clone behind a proxy is `clone+erc1967`), `unknown` when the run stopped early | check-token.sh |
++| `proxy` | `none`, `clone`, `erc1967`, `zeppelinos`, `beacon`, `custom`, joined with `+` when several apply (a clone behind an ERC-1967 proxy is `clone+erc1967`), `unknown` when the run stopped early | check-token.sh |
+ | `admin` | `none`, `owner`, `roles`, `owner+roles`, `unknown` | check-token.sh |
+ | `diamond` | `1` when EIP-2535 facet selectors are in the dispatcher | check-token.sh |
+ | `hooks` | `1` on `transferAndCall`, `onTokenTransfer` or `tokensReceived` | check-token.sh |
++| `pausable` | `1` when the token has a pause switch, so transfers can be stopped later. Presence of the switch, not its current value: a token that is paused right now fails the fork probe instead, and lands on `fee_bps=unknown` | check-token.sh |
+ | `burn` | `na` untested, `ok` or `blocked` from a real transfer to `0x...dEaD`, `unknown` when the fork test could not measure it | check-token.sh simulates it, the fork test measures it |
+ | `fee_bps` | `na` when no fork test ran, `unknown` when it ran and measured nothing, otherwise the measured basis points | the fork test |
+ | `err` | `-` fine, else `rpc`, `chain`, `nocode` (check-token.sh) or `network`, `noscreen`, `fork`, `forkparse` (screen-all.sh) | see values |
+@@ -81,6 +82,7 @@
+ | `admin` is not `none` | `WARN` |
+ | `diamond=1` | `WARN` |
+ | `hooks=1` | `WARN` |
++| `pausable=1` | `WARN` |
+ | otherwise | `CLEAN` |
+ 
+ `fee_bps=na` (no fork test ran) is not a warning: nothing was measured and nothing is claimed.
+@@ -88,6 +90,18 @@
+ probe that could not be funded, or a transfer that reverted for every candidate amount, is not a
+ pass and not a failure.
+ `status` is never written by `check-token.sh`, because the fee is not known when it exits.
++
++## Which upgrade paths are seen
++
++| pattern | how it is found | verdict |
++| --- | --- | --- |
++| ERC-1167 minimal clone | the `73<impl>5af4` pattern in the bytecode | `proxy=clone` | 
++| ERC-1967 proxy | the implementation slot, or `cast implementation` | `proxy=erc1967` | 
++| zeppelinos proxy (USDC) | the zeppelinos slot | `proxy=zeppelinos` | 
++| beacon proxy | the beacon slot, then `implementation()` on the beacon; the admin surface is read from the implementation | `proxy=beacon` | 
++| custom proxy (Aragon) | `implementation()`, `getImplementation()` answered by the token itself | `proxy=custom` | 
++| EIP-2535 diamond | facet selectors in the dispatcher | `diamond=1` | 
++| transparent proxy admin | **not read.** The upgrade authority sits in the ERC-1967 admin slot, which is not asked for | safe: any `proxy != none` is already `WARN`, but the report does not name the admin |
+ 
+ ## Failing loudly
+ 

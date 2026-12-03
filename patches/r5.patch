@@ -1,0 +1,12 @@
+diff --git a/selftest/beacon-e2e.sh b/selftest/beacon-e2e.sh
+--- a/selftest/beacon-e2e.sh
++++ b/selftest/beacon-e2e.sh
+@@ -55,7 +55,7 @@
+ }
+ 
+ rpc_call() {   # $1 = method, rest = JSON encoded parameters
+-  local method=$1 params='[]'
++  local method=$1 params='[]' IFS=,
+   shift
+   [ "$#" -eq 0 ] || params="[$*]"
+   curl -s -H 'Content-Type: application/json' --data \
