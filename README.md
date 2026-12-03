@@ -134,12 +134,4 @@ row, not the schema that forge writes; the third command is what settles that, o
 | --- | --- | --- | --- | --- |
 | `selftest.sh` | event reader, verdict ladder, column contract | 11 | `11/11 passing` | Ubuntu CI (`push`, `pull_request`) |
 | `beacon-e2e.sh` | beacon branch end-to-end against anvil | 6 | `6/6 passing` | Ubuntu CI (`workflow_dispatch`, foundry) |
-| `TokenScreen.t.sol` | fork fee measurement & burn probe | live | `verified` | live RPC fork testing |
-
-### Verified test matrix
-
-| suite | scope | tests | status | runner |
-| --- | --- | --- | --- | --- |
-|  | reader, verdict ladder, column contract | 11 |  | Ubuntu CI (push / PR) |
-|  | beacon proxy branch against anvil | 6 |  | Ubuntu CI () |
-|  | live fork fee measurement & burn probe | dynamic |  | foundry fork against live RPC |
+| `TokenScreen.t.sol` | fork fee measurement and burn probe | live run | manual | RPC fork, see `logs/r5-live-arb.log` |
