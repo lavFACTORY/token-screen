@@ -6,7 +6,7 @@ copy is verified afterwards.
 
 | what | file | md5 | bytes |
 | --- | --- | --- | --- |
-| release | `token-screen-v1.0.0.zip` | `38f98402a3accdb3b49ca73965e5a2e2` | 37056 |
+| release (asset) | [`token-screen-v1.0.0.zip`](https://github.com/lavFACTORY/token-screen/releases/download/v1.0.0/token-screen-v1.0.0.zip) | md5 `38f98402a3accdb3b49ca73965e5a2e2`, sha256 `d335a2aaf3aaf717007607c4af261724f392a051555043fadce110770d137c87` | 37056 |
 | release-note | `token-screen-v1.0.0-CHECK.md` | `bff359d50962d15600c524dc84d0698e` | 7689 |
 | source | `token-screen-v1.0.0-README.md` | `8a145985cb38cedf910c19f8701aef05` | 5684 |
 | source | `token-screen-v1.0.0-tokens.txt` | `877b9d7a3a94ad2bfcd0c5ece3b84340` | 319 |
