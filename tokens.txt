@@ -1,0 +1,5 @@
+# format: <token_address> [holder_address|-] [network]
+# if holder is "-" or omitted, balance is fabricated via deal()
+0x912ce59144191c1204e64559fe8253a0e49e6548 0x278d858f05b94576c1e6f73285886876ff6ef8d2 arbitrum
+0x833589fcd6edb6e08f4c7c32d4f71b54bda02913 - base
+0x0000000000000000000000000000000000000000 - robinhood

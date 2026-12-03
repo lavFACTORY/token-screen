@@ -1,0 +1,25 @@
+{
+ "test/TokenScreen.t.sol:TokenScreen": {
+  "duration": {
+   "secs": 1,
+   "nanos": 0
+  },
+  "test_results": {
+   "test_screen()": {
+    "status": "Success",
+    "reason": null,
+    "logs": [],
+    "decoded_logs": [],
+    "kind": "Unit",
+    "traces": {},
+    "labeled_addresses": {},
+    "duration": {
+     "secs": 1,
+     "nanos": 0
+    },
+    "gas_snapshots": {}
+   }
+  },
+  "warnings": []
+ }
+}

@@ -1,0 +1,33 @@
+[profile.default]
+test = "test"
+out = "out"
+libs = ["lib"]
+
+solc_version = "0.8.24"
+# cancun, not shanghai: the fork test executes somebody else's bytecode from the chain, and a token
+# compiled for a newer EVM version than the local one reverts with "EvmError: NotActivated".
+# TAOLAO on Robinhood Chain uses MCOPY (0x5e), which shanghai does not have, so the first call
+# (name()) failed until this was raised. cancun is a superset of shanghai, so tokens built for
+# shanghai or cancun both run here. Raise it further only if a token needs Prague opcodes.
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 200
+
+remappings = [
+  "forge-std/=lib/forge-std/src/",
+]
+
+# The four networks the screener is used on most, plus the chain this protocol lives on.
+# Literal URLs on purpose. The foundry parser does not understand the bash form ${VAR:-default}: it
+# reads the name up to the closing brace, so an alias written that way resolves to the literal string
+# "ARBITRUM_RPC_URL:-https://arb1.arbitrum.io/rpc" and `forge test --rpc-url arbitrum` stops with
+# "environment variable ... not found". Defaults for the scripts live in networks.sh, which expands
+# ${NETWORK_RPC_URL:-default} itself and hands the resolved URL to both halves of a row, so an override
+# from the environment still applies to a whole row; a manual run passes --rpc-url <url>.
+# Public endpoints rot: if one stops answering, swap the line.
+[rpc_endpoints]
+robinhood = "https://rpc.mainnet.chain.robinhood.com"
+base      = "https://mainnet.base.org"
+arbitrum  = "https://arb1.arbitrum.io/rpc"
+bsc       = "https://bsc-dataseed.bnbchain.org"
+mainnet   = "https://ethereum-rpc.publicnode.com"
