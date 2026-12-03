@@ -128,6 +128,14 @@ demand from the Actions tab, because it installs foundry on the runner to get an
 Every live number this tool prints comes from a fork test, so these cover the reader, the ladder and the
 row, not the schema that forge writes; the third command is what settles that, on a real file.
 
+### Test matrix & CI status
+
+| suite | scope | tests | status | runner |
+| --- | --- | --- | --- | --- |
+| `selftest.sh` | event reader, verdict ladder, column contract | 11 | `11/11 passing` | Ubuntu CI (`push`, `pull_request`) |
+| `beacon-e2e.sh` | beacon branch end-to-end against anvil | 6 | `6/6 passing` | Ubuntu CI (`workflow_dispatch`, foundry) |
+| `TokenScreen.t.sol` | fork fee measurement & burn probe | live | `verified` | live RPC fork testing |
+
 ### Verified test matrix
 
 | suite | scope | tests | status | runner |
