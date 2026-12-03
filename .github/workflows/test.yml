@@ -1,0 +1,81 @@
+# Two jobs, one file.
+#
+# offline runs on every push and pull request. It needs no chain, no forge and no network, so it is a
+# few seconds: the eleven checks of selftest/selftest.sh, the syntax of every shell script, and the
+# executable bits, which the docs rely on when they call ./screen-all.sh.
+#
+# beacon runs on demand only, because it installs foundry on the runner to get anvil. It starts an empty
+# anvil, writes the token, the beacon and the implementation into its state, and runs the six checks of
+# selftest/beacon-e2e.sh against it. Adding "|| github.event_name == 'push'" to its if would run it on
+# every push too, at the cost of a toolchain install on each one.
+
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    name: offline checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # jq is what the event reader and the fixtures go through; the runner image ships it, this is a guard
+      - name: jq
+        run: |
+          if ! command -v jq >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y jq
+          fi
+
+      - name: shell syntax
+        run: |
+          for f in networks.sh check-token.sh screen-all.sh selftest/selftest.sh selftest/beacon-e2e.sh; do
+            printf 'bash -n %s\n' "$f"
+            bash -n "$f"
+          done
+
+      - name: scripts are executable
+        run: |
+          missing=0
+          for f in check-token.sh networks.sh screen-all.sh selftest/selftest.sh selftest/beacon-e2e.sh; do
+            if [ -x "$f" ]; then
+              printf 'ok   %s\n' "$f"
+            else
+              printf 'FAIL %s lost its executable bit, and the docs call it as ./%s\n' "$f" "$f"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: eleven offline checks
+        run: ./selftest/selftest.sh
+
+  beacon:
+    name: beacon fixture on a local anvil
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: foundry-rs/foundry-toolchain@v1
+
+      - name: the tools the fixture needs
+        run: |
+          if ! command -v jq >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y jq
+          fi
+          for t in anvil cast curl jq; do
+            command -v "$t" >/dev/null 2>&1 || { printf 'FAIL %s is missing\n' "$t"; exit 1; }
+            printf 'ok   %s\n' "$t"
+          done
+
+      - name: six beacon checks
+        run: ./selftest/beacon-e2e.sh

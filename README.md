@@ -1,10 +1,22 @@
-# token-screen v1.0.0
+# token-screen
 
 Screen an ERC-20 before it is used as a staking token. One address per line goes in, one verdict per
 line comes out: what can be upgraded, what can be paused, what a transfer really costs, and whether a
 transfer to the burn address goes through.
 
 Author: lavFACTORY protocol author
+
+## Current release: v1.0.0
+
+* Release page: <https://github.com/lavFACTORY/token-screen/releases/tag/v1.0.0>
+* Archive: <https://github.com/lavFACTORY/token-screen/releases/download/v1.0.0/token-screen-v1.0.0.zip>,
+  37056 bytes, md5 `38f98402a3accdb3b49ca73965e5a2e2`, sha256
+  `d335a2aaf3aaf717007607c4af261724f392a051555043fadce110770d137c87`
+
+The code in `main` is the code the archive was built from: the fifteen files inside the archive are the
+same bytes as the ones in this repository, so cloning the repository and unpacking the archive come to
+the same thing. Release notes live in `docs/releases/v1.0.0.md`, and what was verified before the
+release is in `docs/token-screen-v1.0.0-CHECK.md`.
 
 ## Contents
 
@@ -17,9 +29,11 @@ Author: lavFACTORY protocol author
 | `selftest/` | offline checks, and the beacon branch end to end against a local anvil |
 | `RESULT-contract.md` | the spec: every key of the `RESULT` line, the verdict ladder, the failure modes |
 | `foundry.toml` | forge config: solc 0.8.24, `evm_version = "cancun"`, five rpc endpoints as literal URLs |
-| `tokens.txt` | the list the batch reads by default: three lines, one per network, with the format in comments |
-
-Each script carries `SPDX-License-Identifier: MIT`.
+| `tokens.txt` | the list `screen-all.sh` reads by default: three lines, one per network, with the format in comments |
+| `LICENSE` | MIT, and each script carries `SPDX-License-Identifier: MIT` |
+| `docs/` | release notes, the check notes, and the artifact index with checksums |
+| `patches/` | r3 through r6, the patch series this release was assembled from |
+| `logs/` | the live runs quoted in the release notes |
 
 ## Requirements
 
@@ -29,16 +43,22 @@ Each script carries `SPDX-License-Identifier: MIT`.
 
 ## Quick start
 
-    unzip token-screen-v1.0.0.zip
-    cd token-screen-v1.0.0
+From a clone, which brings the code, the docs and the patch history in one step:
+
+    git clone https://github.com/lavFACTORY/token-screen.git
+    cd token-screen
     forge install foundry-rs/forge-std@v1.9.5
 
     ./selftest/selftest.sh              # eleven checks, no chain, no forge
     ./selftest/beacon-e2e.sh            # six checks against a local anvil
-
     ./check-token.sh <token> [holder]   # one token: the human report plus one RESULT line
-    ./screen-all.sh                     # the list that ships here, tokens.txt, by default
-    ./screen-all.sh <list>              # or any list of your own
+    ./screen-all.sh <list>              # a list: one table row and one RESULT line per token
+
+From the release archive, when a pinned 1.0.0 is what you want:
+
+    unzip token-screen-v1.0.0.zip
+    cd token-screen-v1.0.0
+    forge install foundry-rs/forge-std@v1.9.5
 
 ## The list
 
@@ -49,7 +69,9 @@ One token per line, text after `#` is ignored:
 `holder` is any address that holds the token. It is optional: without it, and when the address it names
 holds less than one probe, the fork test derives a fresh address and funds it through `deal`, and the fee
 column carries a `*` to say the balance was not found on chain. `network` is `robinhood` (the default),
-`base`, `arbitrum`, `bsc` or `mainnet`. The default list path is `./tokens.txt`, next to the scripts.
+`base`, `arbitrum`, `bsc` or `mainnet`. The default list path is `./tokens.txt`, which ships here with
+three example lines, one of them a negative control: the zero address, which has no code and therefore
+reads `FAIL(nocode)`.
 
 ## The table
 
@@ -96,6 +118,10 @@ bash `${VAR:-default}` form, which is why those aliases carry no placeholders.
                                            anvil, cast, curl and jq, prints SKIP when one is missing
     ./selftest/selftest.sh <result.json>   diagnose one real result, for example the JSON a live run
                                            wrote, and print the row the reader produces from it
+
+The first runs on every push and pull request through `.github/workflows/test.yml`, which also checks the
+syntax of every shell script and that the five scripts are still executable. The beacon fixture runs on
+demand from the Actions tab, because it installs foundry on the runner to get anvil.
 
 Every live number this tool prints comes from a fork test, so these cover the reader, the ladder and the
 row, not the schema that forge writes; the third command is what settles that, on a real file.
