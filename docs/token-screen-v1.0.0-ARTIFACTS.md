@@ -1,8 +1,7 @@
 # token-screen: the artifacts this release was built from
 
-Everything below sits in the working directory these were produced in. If that directory is
-ephemeral, copy the release and the patches into the repository; the checksums here are how the
-copy is verified afterwards.
+Everything below is from the build directory these were produced in, except the release row, which is
+the asset attached to the GitHub release. The checksums are how a copy is verified wherever it travels.
 
 | what | file | md5 | bytes |
 | --- | --- | --- | --- |
