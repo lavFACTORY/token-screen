@@ -1,5 +1,7 @@
 # token-screen
 
+[![test](https://github.com/lavFACTORY/token-screen/actions/workflows/test.yml/badge.svg)](https://github.com/lavFACTORY/token-screen/actions/workflows/test.yml)
+
 Screen an ERC-20 before it is used as a staking token. One address per line goes in, one verdict per
 line comes out: what can be upgraded, what can be paused, what a transfer really costs, and whether a
 transfer to the burn address goes through.
@@ -125,3 +127,11 @@ demand from the Actions tab, because it installs foundry on the runner to get an
 
 Every live number this tool prints comes from a fork test, so these cover the reader, the ladder and the
 row, not the schema that forge writes; the third command is what settles that, on a real file.
+
+### Verified test matrix
+
+| suite | scope | tests | status | runner |
+| --- | --- | --- | --- | --- |
+|  | reader, verdict ladder, column contract | 11 |  | Ubuntu CI (push / PR) |
+|  | beacon proxy branch against anvil | 6 |  | Ubuntu CI () |
+|  | live fork fee measurement & burn probe | dynamic |  | foundry fork against live RPC |
